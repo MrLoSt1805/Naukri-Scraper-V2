@@ -1,0 +1,38 @@
+# Core
+python-dotenv
+requests
+tqdm
+pytz
+regex
+
+# Async + Networking
+aiohttp
+
+# Browser Scraping
+playwright
+kaleido
+
+# Data & EDA
+pandas
+numpy
+matplotlib
+seaborn
+plotly
+
+# Google Sheets
+gspread
+google-auth
+google-auth-oauthlib
+google-auth-httplib2
+
+# Gemini API
+google-generativeai
+
+# PDF
+reportlab
+
+# Logging & Config
+loguru
+pyyaml
+
+

@@ -1,0 +1,29 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environments & secrets
+venv/
+.env
+
+# Git
+.git/
+.gitignore
+
+# Local runtime output (mounted at runtime)
+logs/
+data/
+
+# IDE / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Test & temp
+*.log
+
+# Secrets (DO NOT COPY INTO IMAGE)
+.env
+service_account.json
