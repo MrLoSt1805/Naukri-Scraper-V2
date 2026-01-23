@@ -1024,6 +1024,7 @@ import subprocess
 import sys
 import signal
 import uuid
+import os
 from urllib.parse import urljoin, urlparse, parse_qs, urlencode, urlunparse
 
 from config.scraper_config import SEARCH_URL, SESSION_WARMUP_URL
@@ -1035,6 +1036,12 @@ from core.csv_writer import save_csv
 from core.logger import setup_logger
 
 import analysis.pipeline as analysis_pipeline
+
+# ==================================================
+# ENV FLAGS (CLOUD / HEADLESS)
+# ==================================================
+CLOUD = os.getenv("CLOUD", "false").lower() == "true"
+HEADLESS = os.getenv("HEADLESS", "false").lower() == "true"
 
 # ==================================================
 # LOGGER & RUN CONTEXT
@@ -1067,15 +1074,18 @@ MAX_JOBS_LIMIT = 30
 shutdown_requested = False
 
 # ==================================================
-# SHUTDOWN HANDLING
+# SHUTDOWN HANDLING (CLOUD-SAFE)
 # ==================================================
-def handle_shutdown(signum, frame):
+def handle_shutdown(signum=None, frame=None):
     global shutdown_requested
     shutdown_requested = True
     logger.warning("🛑 Shutdown signal received. Finishing current tasks...")
 
-signal.signal(signal.SIGINT, handle_shutdown)
-signal.signal(signal.SIGTERM, handle_shutdown)
+try:
+    signal.signal(signal.SIGINT, handle_shutdown)
+    signal.signal(signal.SIGTERM, handle_shutdown)
+except Exception:
+    pass
 
 # ==================================================
 # UTILS
@@ -1330,7 +1340,6 @@ async def main():
         analysis_pipeline.run_analysis_pipeline("data/naukri_jobs.csv")
     else:
         logger.info("☁ CLOUD MODE: Skipping upload & analysis steps")
-
 
     total = int(time.perf_counter() - start)
     logger.info(f"TOTAL EXECUTION TIME = {total//60}m {total%60}s")
