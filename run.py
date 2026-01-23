@@ -1322,11 +1322,15 @@ async def main():
 
     logger.info(f"SCRAPING COMPLETED | jobs_saved={len(results)}")
 
-    subprocess.run([sys.executable, "upload_monthly_csv.py"], check=False)
-    subprocess.run([sys.executable, "create_master_all.py"], check=False)
-    subprocess.run([sys.executable, "create_metrics.py"], check=False)
+    if not CLOUD:
+        subprocess.run([sys.executable, "upload_monthly_csv.py"], check=False)
+        subprocess.run([sys.executable, "create_master_all.py"], check=False)
+        subprocess.run([sys.executable, "create_metrics.py"], check=False)
 
-    analysis_pipeline.run_analysis_pipeline("data/naukri_jobs.csv")
+        analysis_pipeline.run_analysis_pipeline("data/naukri_jobs.csv")
+    else:
+        logger.info("☁ CLOUD MODE: Skipping upload & analysis steps")
+
 
     total = int(time.perf_counter() - start)
     logger.info(f"TOTAL EXECUTION TIME = {total//60}m {total%60}s")
