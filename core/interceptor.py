@@ -11,7 +11,7 @@ logger = setup_logger("interceptor")
 class NetworkInterceptor:
     """
     Intercepts ONLY relevant Naukri API responses.
-    Fully safe for temporary offline states.
+    Fully hardened against Playwright response GC errors.
     """
 
     def __init__(self):
@@ -20,33 +20,52 @@ class NetworkInterceptor:
         self._last_log_ts = 0
 
     async def handle_response(self, response):
-        try:
-            url = response.url
-        except Exception:
-            return  # browser offline
+        url = response.url
 
-        if "/jobapi/" not in url and "/search" not in url:
+        # 🔑 FAST URL FILTER
+        if (
+            "/jobapi/" not in url and
+            "/search" not in url
+        ):
             return
 
-        try:
-            ct = response.headers.get("content-type", "")
-            if "application/json" not in ct:
-                return
-        except Exception:
+        ct = response.headers.get("content-type", "")
+        if "application/json" not in ct:
             return
 
         try:
             data = await response.json()
-        except PlaywrightError:
+
+        except PlaywrightError as e:
+            # ✅ EXPECTED: response body already GC'd by Chromium
+            logger.debug(
+                f"Skipped JSON parse (response GC'd) | {url}"
+            )
             return
+
         except Exception:
+            logger.exception("Unexpected interceptor error")
             return
 
-        self.responses.append({"url": url, "json": data})
+        # Store payload
+        self.responses.append({
+            "url": url,
+            "json": data
+        })
 
+        # JD payload detection
         if "/jobapi/v4/job/" in url:
             self.jd_event.set()
+            logger.debug(f"JD payload captured | {url}")
 
+        # Search payload detection
+        elif (
+            "/jobapi/v2/search" in url or
+            "/jobapi/v3/search" in url
+        ):
+            logger.debug(f"Search payload captured | {url}")
+
+        # 🔹 Rate-limited heartbeat
         now = time.time()
         if now - self._last_log_ts > 15:
             logger.debug(
@@ -55,5 +74,8 @@ class NetworkInterceptor:
             self._last_log_ts = now
 
     def reset(self):
+        """
+        Reset between SRP/JD navigations.
+        """
         self.responses.clear()
         self.jd_event.clear()

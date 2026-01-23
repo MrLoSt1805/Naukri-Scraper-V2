@@ -733,13 +733,297 @@
 
 
 
+# import asyncio
+# import time
+# import subprocess
+# import sys
+# import signal
+# import uuid
+# from datetime import datetime
+# from urllib.parse import urljoin, urlparse, parse_qs, urlencode, urlunparse
+
+# from config.scraper_config import SEARCH_URL, SESSION_WARMUP_URL
+# from core.browser import launch_browser
+# from core.interceptor import NetworkInterceptor
+# from core.payload_finder import find_search_payload, find_job_details
+# from core.parser import parse_job
+# from core.csv_writer import save_csv
+# from core.logger import setup_logger
+
+# import analysis.pipeline as analysis_pipeline
+
+# # ==================================================
+# # LOGGER & RUN CONTEXT
+# # ==================================================
+# logger = setup_logger("runner")
+# RUN_ID = uuid.uuid4().hex[:8]
+# logger.info(f"RUN_ID={RUN_ID}")
+
+# # ==================================================
+# # GLOBALS
+# # ==================================================
+# BASE_URL = "https://www.naukri.com"
+
+# WFH_TYPE_MAP = {
+#     0: "Onsite",
+#     1: "Temp WFH",
+#     2: "Remote",
+#     3: "Hybrid"
+# }
+
+# WORK_MODES = [0, 1, 2, 3]
+# PIPELINE_PAGES = 3
+
+# JD_TIMEOUT = 1.2
+# SRP_RETRIES = 3
+
+# MAX_PAGES_SAFETY = 500      # safety fuse
+# MAX_JOBS_LIMIT = 20        # 🎯 HARD LIMIT (for testing if error occurs later)
+
+# # ==================================================
+# # SHUTDOWN HANDLING
+# # ==================================================
+# shutdown_requested = False
+
+# def handle_shutdown(signum, frame):
+#     global shutdown_requested
+#     shutdown_requested = True
+#     logger.warning("🛑 Shutdown signal received. Finishing current tasks...")
+
+# signal.signal(signal.SIGINT, handle_shutdown)
+# signal.signal(signal.SIGTERM, handle_shutdown)
+
+# # ==================================================
+# # UTILS
+# # ==================================================
+# def build_search_url(base_url, page_no, wfh_type):
+#     parsed = urlparse(base_url)
+#     params = parse_qs(parsed.query)
+#     params["pageNo"] = [str(page_no)]
+#     params["wfhType"] = [str(wfh_type)]
+
+#     return urlunparse((
+#         parsed.scheme,
+#         parsed.netloc,
+#         parsed.path,
+#         parsed.params,
+#         urlencode(params, doseq=True),
+#         parsed.fragment
+#     ))
+
+# def resolve_jd_url(job: dict):
+#     jd_path = (
+#         job.get("jdURL")
+#         or job.get("jdUrl")
+#         or job.get("jobDetailUrl")
+#         or job.get("detailUrl")
+#     )
+#     if not jd_path:
+#         return None
+#     return urljoin(BASE_URL, jd_path)
+
+# async def wait_if_network_down(exc):
+#     msg = str(exc)
+#     if any(x in msg for x in ["ERR_INTERNET", "Timeout", "Target closed"]):
+#         logger.warning("🌐 Network issue detected. Waiting...")
+#         await asyncio.sleep(5)
+#         return True
+#     return False
+ 
+# # ==================================================
+# # JD WORKER
+# # ==================================================
+# async def jd_worker(name, page, interceptor, queue, results):
+#     logger.info(f"[{name}] JD worker started")
+
+#     while True:
+#         job = await queue.get()
+#         if job is None:
+#             queue.task_done()
+#             break
+
+#         try:
+#             interceptor.reset()
+
+#             while True:
+#                 try:
+#                     await page.goto(job["jd_url"], wait_until="domcontentloaded")
+#                     break
+#                 except Exception as e:
+#                     if not await wait_if_network_down(e):
+#                         raise
+
+#             await asyncio.wait_for(interceptor.jd_event.wait(), timeout=JD_TIMEOUT)
+
+#             jd_payload = find_job_details(interceptor.responses)
+
+#             parsed = parse_job(
+#                 job["search_job"],
+#                 jd_payload,
+#                 job["skills"],
+#                 job["location"]
+#             )
+
+#             if parsed:
+#                 parsed["job_type"] = job["job_type"]
+#                 results.append(parsed)
+#                 logger.info(f"[{name}] JOB SAVED | {job['job_id']}")
+
+#         except Exception as e:
+#             logger.warning(f"[{name}] JD ERROR | {job['job_id']} | {e}")
+
+#         finally:
+#             queue.task_done()
+
+# # ==================================================
+# # MAIN PIPELINE
+# # ==================================================
+# async def main():
+#     global shutdown_requested
+#     start = time.perf_counter()
+#     logger.info("🚀 SCRAPER STARTED")
+
+#     playwright, browser, page = await launch_browser(None)
+#     await page.goto(SESSION_WARMUP_URL, wait_until="domcontentloaded")
+#     await asyncio.sleep(2)
+
+#     jobs_queue = asyncio.Queue()
+#     results = []
+
+#     srp_interceptor = NetworkInterceptor()
+#     page.on("response", srp_interceptor.handle_response)
+
+#     workers = []
+#     for i in range(PIPELINE_PAGES):
+#         p = await page.context.new_page()
+#         interceptor = NetworkInterceptor()
+#         p.on("response", interceptor.handle_response)
+#         workers.append(
+#             asyncio.create_task(
+#                 jd_worker(f"P{i}", p, interceptor, jobs_queue, results)
+#             )
+#         )
+
+#     seen_job_ids = set()
+#     page_no = 1
+
+#     while not shutdown_requested:
+
+#         if page_no >= MAX_PAGES_SAFETY:
+#             logger.warning("⚠ Page safety limit hit")
+#             break
+
+#         for wfh in WORK_MODES:
+#             if shutdown_requested:
+#                 break
+
+#             srp_interceptor.reset()
+#             url = build_search_url(SEARCH_URL, page_no, wfh)
+
+#             try:
+#                 await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+#             except Exception as e:
+#                 if await wait_if_network_down(e):
+#                     continue
+#                 continue
+
+#             await asyncio.sleep(2)
+
+#             search_payload = find_search_payload(srp_interceptor.responses)
+#             if not search_payload:
+#                 continue
+
+#             jobs = search_payload.get("jobDetails", [])
+#             if not jobs:
+#                 continue
+
+#             for idx, job in enumerate(jobs):
+
+#                 if len(seen_job_ids) >= MAX_JOBS_LIMIT:
+#                     logger.info(f"🎯 Job limit reached ({MAX_JOBS_LIMIT}). Stopping.")
+#                     shutdown_requested = True
+#                     break
+
+#                 job_id = job.get("jobId")
+#                 if not job_id or job_id in seen_job_ids:
+#                     continue
+
+#                 seen_job_ids.add(job_id)
+
+#                 jd_url = resolve_jd_url(job)
+#                 if not jd_url:
+#                     continue
+
+#                 await jobs_queue.put({
+#                     "job_id": job_id,
+#                     "jd_url": jd_url,
+#                     "search_job": job,
+#                     "skills": (
+#                         job.get("keySkills")
+#                         or job.get("skills")
+#                         or job.get("tags")
+#                         or []
+#                     ),
+
+#                     "location": (
+#                         job.get("jobLocation")
+#                         or job.get("locations")
+#                         or job.get("locationName")
+#                         or ""
+#                     ),
+#                     "job_type": WFH_TYPE_MAP[wfh],
+#                 })
+
+#         page_no += 1
+#         await asyncio.sleep(2)
+
+#     # ==================================================
+#     # CLEAN SHUTDOWN
+#     # ==================================================
+#     for _ in workers:
+#         await jobs_queue.put(None)
+
+#     await jobs_queue.join()
+
+#     save_csv(results)
+
+#     await browser.close()
+#     await playwright.stop()
+
+#     logger.info(f"SCRAPING DONE | jobs_saved={len(results)}")
+
+#     # ==================================================
+#     # POST-PROCESSING
+#     # ==================================================
+#     subprocess.run([sys.executable, "upload_monthly_csv.py"], check=True)
+#     subprocess.run([sys.executable, "create_master_all.py"], check=True)
+#     subprocess.run([sys.executable, "create_metrics.py"], check=True)
+
+#     logger.info("📊 RUNNING ANALYSIS PIPELINE")
+#     analysis_pipeline.run_analysis_pipeline("data/naukri_jobs.csv")
+
+#     total = int(time.perf_counter() - start)
+#     logger.info(f"🏁 TOTAL TIME = {total//60}m {total%60}s")
+
+# # ==================================================
+# # ENTRY
+# # ==================================================
+# if __name__ == "__main__":
+#     asyncio.run(main())
+
+
+
+
+
+
+
+
 import asyncio
 import time
 import subprocess
 import sys
 import signal
 import uuid
-from datetime import datetime
 from urllib.parse import urljoin, urlparse, parse_qs, urlencode, urlunparse
 
 from config.scraper_config import SEARCH_URL, SESSION_WARMUP_URL
@@ -777,14 +1061,14 @@ PIPELINE_PAGES = 3
 JD_TIMEOUT = 1.2
 SRP_RETRIES = 3
 
-MAX_PAGES_SAFETY = 500      # safety fuse
-# MAX_JOBS_LIMIT = 300        # 🎯 HARD LIMIT (for testing if error occurs later)
+MAX_PAGES_SAFETY = 500
+MAX_JOBS_LIMIT = 30
+
+shutdown_requested = False
 
 # ==================================================
 # SHUTDOWN HANDLING
 # ==================================================
-shutdown_requested = False
-
 def handle_shutdown(signum, frame):
     global shutdown_requested
     shutdown_requested = True
@@ -822,13 +1106,73 @@ def resolve_jd_url(job: dict):
         return None
     return urljoin(BASE_URL, jd_path)
 
-async def wait_if_network_down(exc):
+# ==================================================
+# NETWORK SAFETY
+# ==================================================
+async def wait_if_network_down(exc, label="operation"):
     msg = str(exc)
-    if any(x in msg for x in ["ERR_INTERNET", "Timeout", "Target closed"]):
-        logger.warning("🌐 Network issue detected. Waiting...")
+    if any(x in msg for x in [
+        "ERR_INTERNET_DISCONNECTED",
+        "net::ERR",
+        "Timeout",
+        "Target closed"
+    ]):
+        logger.warning(f"🌐 Network down during {label}. Waiting...")
         await asyncio.sleep(5)
         return True
     return False
+
+# ==================================================
+# SRP SAFE GOTO
+# ==================================================
+async def safe_srp_goto(page, url, page_no, mode, retries=SRP_RETRIES):
+    attempt = 0
+    while True:
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            return True
+        except Exception as e:
+            if await wait_if_network_down(e, "SRP goto"):
+                continue
+            attempt += 1
+            logger.warning(
+                f"SRP GOTO FAILED | page={page_no} mode={mode} "
+                f"attempt={attempt}/{retries} | {e}"
+            )
+            if attempt >= retries:
+                return False
+            await asyncio.sleep(12 + attempt * 6)
+
+# ==================================================
+# SRP DOM EXTRACTION (SKILLS + LOCATION)
+# ==================================================
+async def extract_listing_data(page):
+    wrappers = await page.query_selector_all(
+        ".srp-jobtuple-wrapper, article, div[data-job-id]"
+    )
+
+    skills_list = []
+    locations_list = []
+
+    for w in wrappers:
+        skills = []
+        row5 = await w.query_selector(".row5")
+        if row5:
+            for li in await row5.query_selector_all("li"):
+                txt = (await li.inner_text()).strip()
+                if txt:
+                    skills.append(txt)
+
+        skills_list.append(list(dict.fromkeys(skills)))
+
+        loc = ""
+        loc_span = await w.query_selector(".row3 .loc-wrap span[title]")
+        if loc_span:
+            loc = (await loc_span.get_attribute("title") or "").strip()
+
+        locations_list.append(loc)
+
+    return skills_list, locations_list
 
 # ==================================================
 # JD WORKER
@@ -842,6 +1186,8 @@ async def jd_worker(name, page, interceptor, queue, results):
             queue.task_done()
             break
 
+        job_id = job["job_id"]
+
         try:
             interceptor.reset()
 
@@ -850,11 +1196,10 @@ async def jd_worker(name, page, interceptor, queue, results):
                     await page.goto(job["jd_url"], wait_until="domcontentloaded")
                     break
                 except Exception as e:
-                    if not await wait_if_network_down(e):
+                    if not await wait_if_network_down(e, "JD goto"):
                         raise
 
             await asyncio.wait_for(interceptor.jd_event.wait(), timeout=JD_TIMEOUT)
-
             jd_payload = find_job_details(interceptor.responses)
 
             parsed = parse_job(
@@ -867,10 +1212,10 @@ async def jd_worker(name, page, interceptor, queue, results):
             if parsed:
                 parsed["job_type"] = job["job_type"]
                 results.append(parsed)
-                logger.info(f"[{name}] JOB SAVED | {job['job_id']}")
+                logger.info(f"[{name}] JOB SAVED | {job_id}")
 
         except Exception as e:
-            logger.warning(f"[{name}] JD ERROR | {job['job_id']} | {e}")
+            logger.warning(f"[{name}] JD WORKER ERROR | {job_id} | {e}")
 
         finally:
             queue.task_done()
@@ -880,12 +1225,13 @@ async def jd_worker(name, page, interceptor, queue, results):
 # ==================================================
 async def main():
     global shutdown_requested
+
     start = time.perf_counter()
     logger.info("🚀 SCRAPER STARTED")
 
     playwright, browser, page = await launch_browser(None)
     await page.goto(SESSION_WARMUP_URL, wait_until="domcontentloaded")
-    await asyncio.sleep(2)
+    await page.wait_for_timeout(2000)
 
     jobs_queue = asyncio.Queue()
     results = []
@@ -899,19 +1245,18 @@ async def main():
         interceptor = NetworkInterceptor()
         p.on("response", interceptor.handle_response)
         workers.append(
-            asyncio.create_task(
-                jd_worker(f"P{i}", p, interceptor, jobs_queue, results)
-            )
+            asyncio.create_task(jd_worker(f"P{i}", p, interceptor, jobs_queue, results))
         )
 
     seen_job_ids = set()
     page_no = 1
 
     while not shutdown_requested:
-
         if page_no >= MAX_PAGES_SAFETY:
-            logger.warning("⚠ Page safety limit hit")
+            logger.warning("⚠ Safety page limit reached.")
             break
+
+        new_jobs = 0
 
         for wfh in WORK_MODES:
             if shutdown_requested:
@@ -920,35 +1265,30 @@ async def main():
             srp_interceptor.reset()
             url = build_search_url(SEARCH_URL, page_no, wfh)
 
-            try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            except Exception as e:
-                if await wait_if_network_down(e):
-                    continue
+            if not await safe_srp_goto(page, url, page_no, wfh):
                 continue
 
-            await asyncio.sleep(2)
+            await page.wait_for_timeout(2000)
+            await page.mouse.wheel(0, 3000)
+            await asyncio.sleep(1.5)
 
+            skills_list, locations_list = await extract_listing_data(page)
             search_payload = find_search_payload(srp_interceptor.responses)
             if not search_payload:
                 continue
 
             jobs = search_payload.get("jobDetails", [])
-            if not jobs:
-                continue
-
             for idx, job in enumerate(jobs):
-
-                if len(seen_job_ids) >= MAX_JOBS_LIMIT:
-                    logger.info(f"🎯 Job limit reached ({MAX_JOBS_LIMIT}). Stopping.")
-                    shutdown_requested = True
-                    break
-
                 job_id = job.get("jobId")
                 if not job_id or job_id in seen_job_ids:
                     continue
 
                 seen_job_ids.add(job_id)
+                new_jobs += 1
+
+                if len(seen_job_ids) >= MAX_JOBS_LIMIT:
+                    shutdown_requested = True
+                    break
 
                 jd_url = resolve_jd_url(job)
                 if not jd_url:
@@ -958,17 +1298,18 @@ async def main():
                     "job_id": job_id,
                     "jd_url": jd_url,
                     "search_job": job,
-                    "skills": job.get("tags", []),
-                    "location": job.get("location", ""),
+                    "skills": skills_list[idx] if idx < len(skills_list) else [],
+                    "location": locations_list[idx] if idx < len(locations_list) else "",
                     "job_type": WFH_TYPE_MAP[wfh],
                 })
+
+        if new_jobs == 0:
+            logger.info(f"✅ Pagination exhausted at page {page_no}")
+            break
 
         page_no += 1
         await asyncio.sleep(2)
 
-    # ==================================================
-    # CLEAN SHUTDOWN
-    # ==================================================
     for _ in workers:
         await jobs_queue.put(None)
 
@@ -979,23 +1320,19 @@ async def main():
     await browser.close()
     await playwright.stop()
 
-    logger.info(f"SCRAPING DONE | jobs_saved={len(results)}")
+    logger.info(f"SCRAPING COMPLETED | jobs_saved={len(results)}")
 
-    # ==================================================
-    # POST-PROCESSING
-    # ==================================================
-    subprocess.run([sys.executable, "upload_monthly_csv.py"], check=True)
-    subprocess.run([sys.executable, "create_master_all.py"], check=True)
-    subprocess.run([sys.executable, "create_metrics.py"], check=True)
+    subprocess.run([sys.executable, "upload_monthly_csv.py"], check=False)
+    subprocess.run([sys.executable, "create_master_all.py"], check=False)
+    subprocess.run([sys.executable, "create_metrics.py"], check=False)
 
-    logger.info("📊 RUNNING ANALYSIS PIPELINE")
     analysis_pipeline.run_analysis_pipeline("data/naukri_jobs.csv")
 
     total = int(time.perf_counter() - start)
-    logger.info(f"🏁 TOTAL TIME = {total//60}m {total%60}s")
+    logger.info(f"TOTAL EXECUTION TIME = {total//60}m {total%60}s")
 
 # ==================================================
-# ENTRY
+# ENTRY POINT
 # ==================================================
 if __name__ == "__main__":
     asyncio.run(main())
