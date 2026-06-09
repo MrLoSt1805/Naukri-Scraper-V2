@@ -8,7 +8,9 @@ from datetime import datetime
 # =========================
 CSV_PATH = "data/naukri_jobs.csv"
 SPREADSHEET_NAME = "Monthly Job Market Analysis"
-SERVICE_ACCOUNT_FILE = "service_account.json"
+
+# 🔧 ABSOLUTE PATH (MUST MATCH run.py)
+SERVICE_ACCOUNT_FILE = "/app/service_account.json"
 
 # 🔁 TEMPORARY TESTING FLAG
 OVERWRITE_EXISTING_MONTH = True   # ❗ set to False for production

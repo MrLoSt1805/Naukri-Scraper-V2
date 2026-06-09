@@ -1025,6 +1025,7 @@ import sys
 import signal
 import uuid
 import os
+import base64
 from urllib.parse import urljoin, urlparse, parse_qs, urlencode, urlunparse
 
 from config.scraper_config import SEARCH_URL, SESSION_WARMUP_URL
@@ -1035,13 +1036,17 @@ from core.parser import parse_job
 from core.csv_writer import save_csv
 from core.logger import setup_logger
 
-import analysis.pipeline as analysis_pipeline
+# ==================================================
+# 🔐 RUNTIME SECRET INJECTION (OPTION 1 – FIXED)
+# ==================================================
+SA_PATH = "/app/service_account.json"
+SA_B64 = os.getenv("GOOGLE_SA_B64")
 
-# ==================================================
-# ENV FLAGS (CLOUD / HEADLESS)
-# ==================================================
-CLOUD = os.getenv("CLOUD", "false").lower() == "true"
-HEADLESS = os.getenv("HEADLESS", "false").lower() == "true"
+if SA_B64:
+    with open(SA_PATH, "wb") as f:
+        f.write(base64.b64decode(SA_B64))
+else:
+    raise RuntimeError("GOOGLE_SA_B64 environment variable not set")
 
 # ==================================================
 # LOGGER & RUN CONTEXT
@@ -1074,18 +1079,15 @@ MAX_JOBS_LIMIT = 30
 shutdown_requested = False
 
 # ==================================================
-# SHUTDOWN HANDLING (CLOUD-SAFE)
+# SHUTDOWN HANDLING
 # ==================================================
-def handle_shutdown(signum=None, frame=None):
+def handle_shutdown(signum, frame):
     global shutdown_requested
     shutdown_requested = True
     logger.warning("🛑 Shutdown signal received. Finishing current tasks...")
 
-try:
-    signal.signal(signal.SIGINT, handle_shutdown)
-    signal.signal(signal.SIGTERM, handle_shutdown)
-except Exception:
-    pass
+signal.signal(signal.SIGINT, handle_shutdown)
+signal.signal(signal.SIGTERM, handle_shutdown)
 
 # ==================================================
 # UTILS
@@ -1332,14 +1334,13 @@ async def main():
 
     logger.info(f"SCRAPING COMPLETED | jobs_saved={len(results)}")
 
-    if not CLOUD:
-        subprocess.run([sys.executable, "upload_monthly_csv.py"], check=False)
-        subprocess.run([sys.executable, "create_master_all.py"], check=False)
-        subprocess.run([sys.executable, "create_metrics.py"], check=False)
-
-        analysis_pipeline.run_analysis_pipeline("data/naukri_jobs.csv")
-    else:
-        logger.info("☁ CLOUD MODE: Skipping upload & analysis steps")
+    # ==================================================
+    # 📤 UPLOAD TO GOOGLE SHEETS (ABSOLUTE PATH SAFE)
+    # ==================================================
+    subprocess.run(
+        [sys.executable, "upload_monthly_csv.py"],
+        check=True
+    )
 
     total = int(time.perf_counter() - start)
     logger.info(f"TOTAL EXECUTION TIME = {total//60}m {total%60}s")
